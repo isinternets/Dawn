@@ -1,5 +1,7 @@
 #include "web_service_runtime.h"
 
+#include "../bap/runtime.h"
+
 #include <algorithm>
 #include <chrono>
 #include <array>
@@ -264,6 +266,9 @@ bool consume(std::span<const std::byte> request,
                                         creation.gender,
                                         creation.race,
                                         characterSoid)) {
+                // The account graph changed: the requesting client needs the new slot count as
+                // well as the select publication, or the character-select plus does not appear.
+                server::bap::request_account_roster_resync();
                 // The first character of an account releases the held family-zero subscribe
                 // only when its pick is published. Later characters wait on the armed resync.
                 if (state::account::selected_character_soid(state::account_snapshot())
@@ -294,11 +299,16 @@ bool consume(std::span<const std::byte> request,
         if (message.payload.size() < sizeof(std::uint64_t) || !reader.read(64, characterSoid)
             || !state::delete_character(characterSoid, selectedSoid)) {
             status.code = kRefusedStatus;
-        } else if (selectedSoid != 0) {
-            // Deleting the selected character moves the selection; publish the pick with the
-            // deletion so the client does not wait for a family-4 object that no longer exists.
-            outcome.hasSelectedCharacter = true;
-            outcome.selectedCharacterSoid = selectedSoid;
+        } else {
+            // Deletion changes the roster; arm the full account graph so the freed slot shows
+            // its plus even when the removed character was not the selected one.
+            server::bap::request_account_roster_resync();
+            if (selectedSoid != 0) {
+                // Deleting the selected character moves the selection; publish the pick with the
+                // deletion so the client does not wait for a family-4 object that no longer exists.
+                outcome.hasSelectedCharacter = true;
+                outcome.selectedCharacterSoid = selectedSoid;
+            }
         }
         return middleware::web_service::encode_response(
                    message,
