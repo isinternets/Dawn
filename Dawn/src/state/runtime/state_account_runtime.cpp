@@ -286,7 +286,7 @@ bool create_character(std::uint8_t characterClass,
         return false;
     }
     if (!account::valid(candidate)
-        || !persistence::commit_account(runtime::storage::g_state.account, candidate)) {
+        || !persistence::commit_roster(runtime::storage::g_state.account, candidate)) {
         unlocks::remove_character(soid);
         ReleaseSRWLockExclusive(&runtime::storage::g_stateLock);
         return false;
@@ -333,7 +333,7 @@ bool delete_character(std::uint64_t characterSoid, std::uint64_t& selectedSoid) 
     }
 
     if (!account::valid(candidate)
-        || !persistence::commit_account(runtime::storage::g_state.account, candidate)) {
+        || !persistence::commit_roster(runtime::storage::g_state.account, candidate)) {
         ReleaseSRWLockExclusive(&runtime::storage::g_stateLock);
         selectedSoid = 0;
         return false;

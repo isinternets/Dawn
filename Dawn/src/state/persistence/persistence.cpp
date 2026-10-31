@@ -972,6 +972,42 @@ bool commit_account(const AccountState& before,const AccountState& after) noexce
     return true;
 }
 
+bool commit_roster(const AccountState& before,const AccountState& after) noexcept {
+    Lock lock;
+    if(!account::valid(before)||!account::valid(after)) return false;
+    if(memoryOnly) return true;
+    if(database==nullptr||!begin()) return false;
+    const std::int64_t previousRevision=accountRevision;
+    const auto delete_rows=[](const char* sql,std::uint64_t soid) noexcept {
+        Statement statement{sql};
+        return statement.ready() && bind_u64(statement.value,1,soid)
+               && step_done(statement.value);
+    };
+    // A removed character owns sparse durable rows that write_account does not touch. Remove them
+    // before the account rewrite so a later login cannot resurrect progress for a deleted slot.
+    bool ok=true;
+    for(std::size_t i=0;ok && i<before.characterCount;++i) {
+        bool present=false;
+        for(std::size_t j=0;j<after.characterCount;++j) {
+            if(before.characters[i].soid==after.characters[j].soid) {present=true;break;}
+        }
+        if(present) continue;
+        const std::uint64_t soid=before.characters[i].soid;
+        ok=delete_rows("DELETE FROM durable_flags WHERE owner_soid=?1",soid)
+           && delete_rows("DELETE FROM durable_objectives WHERE owner_soid=?1",soid)
+           && delete_rows("DELETE FROM durable_progressions WHERE owner_soid=?1",soid)
+           && delete_rows("DELETE FROM missions WHERE character_soid=?1",soid)
+           && delete_rows("DELETE FROM reward_debts WHERE character_soid=?1",soid);
+    }
+    // With an unchanged count the existing owner-rebase path still applies. A roster-size change
+    // has no old owner for the new slot and no owner to rebase for a removed one.
+    if(!ok || (before.characterCount==after.characterCount && !migrate_owners(before,after))
+        || !write_account(after)||!advance_revision()||!commit()) {
+        rollback();accountRevision=previousRevision;log_failure("commit_roster");return false;
+    }
+    return true;
+}
+
 bool commit_settings(const account::settings::AccountSettings& settings) noexcept {
     Lock lock;
     if (!account::settings::valid(settings)) return false;

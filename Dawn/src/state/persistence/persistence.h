@@ -72,6 +72,15 @@ void shutdown() noexcept;
 [[nodiscard]] bool commit_account(const AccountState& before,
                                   const AccountState& after) noexcept;
 
+/**
+ * Durably replaces the account when the roster itself changed.
+ * Unlike commit_account, this permits a different character count: it deletes durable rows owned
+ * by removed characters, rewrites the account, and advances the revision. SOID rebases with an
+ * unchanged count still go through migrate_owners.
+ */
+[[nodiscard]] bool commit_roster(const AccountState& before,
+                                 const AccountState& after) noexcept;
+
 /** Commit menu preferences and advance the account revision without rewriting inventory. */
 [[nodiscard]] bool commit_settings(const account::settings::AccountSettings& settings) noexcept;
 
