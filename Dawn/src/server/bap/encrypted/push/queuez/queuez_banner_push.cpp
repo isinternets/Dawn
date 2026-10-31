@@ -431,9 +431,14 @@ bool append_account_resync_appearance_notification(
         return true;
     }
     const state::AccountState account = state::account_snapshot();
-    const std::uint64_t selected = state::account::selected_character_soid(account);
+    std::uint64_t selected = state::account::selected_character_soid(account);
     if (selected == 0) {
-        report_skip("resync_no_selected");
+        // A roster create/delete can land before any pick. The banner already falls back to the
+        // first character, so anchor the resync there rather than aborting the whole bundle.
+        selected = state::account::banner_character_soid(account);
+    }
+    if (selected == 0) {
+        report_skip("resync_no_character");
         return false;
     }
     if (before.family0Character != selected) {

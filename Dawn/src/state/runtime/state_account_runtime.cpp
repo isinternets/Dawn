@@ -252,7 +252,13 @@ bool create_character(std::uint8_t characterClass,
         return false;
     }
     created.soid = soid;
-    created.selected = candidate.characterCount == 0;
+    // The created character becomes the pick. Dawn's Family-0 resync cannot build an
+    // appearance frame without a selected character, so leaving a new character unselected made
+    // the roster update abort and the new card never render.
+    for (CharacterState& character : candidate.characters) {
+        character.selected = false;
+    }
+    created.selected = true;
     created.characterClass = static_cast<CharacterClass>(characterClass);
     created.gender = static_cast<CharacterGender>(gender);
     created.race = static_cast<CharacterRace>(race);
