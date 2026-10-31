@@ -47,6 +47,48 @@ bool character_snapshot(std::uint64_t characterSoid, CharacterTable& output) noe
     return found;
 }
 
+bool add_character(const Table& seed, std::uint64_t characterSoid) noexcept {
+    if (characterSoid == 0) return false;
+    AcquireSRWLockExclusive(&g_lock);
+    bool available = g_table.characterCount < g_table.characters.size();
+    for (std::size_t index = 0; available && index < g_table.characterCount; ++index) {
+        if (g_table.characters[index].characterSoid == characterSoid) available = false;
+    }
+    if (available) {
+        CharacterTable& character = g_table.characters[g_table.characterCount++];
+        character = {};
+        character.characterSoid = characterSoid;
+        character.flags = seed.characterFlags;
+        character.objectFlags = seed.characterObjectFlags;
+        character.objectValues = seed.characterObjectValues;
+        character.progressions = seed.characterProgressions;
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+    return available;
+}
+
+bool remove_character(std::uint64_t characterSoid) noexcept {
+    if (characterSoid == 0) return false;
+    AcquireSRWLockExclusive(&g_lock);
+    std::size_t found = g_table.characterCount;
+    for (std::size_t index = 0; index < g_table.characterCount; ++index) {
+        if (g_table.characters[index].characterSoid == characterSoid) {
+            found = index;
+            break;
+        }
+    }
+    const bool removed = found != g_table.characterCount;
+    if (removed) {
+        for (std::size_t index = found; index + 1 < g_table.characterCount; ++index) {
+            g_table.characters[index] = g_table.characters[index + 1];
+        }
+        g_table.characters[g_table.characterCount - 1] = {};
+        --g_table.characterCount;
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+    return removed;
+}
+
 namespace {
 
 [[nodiscard]] persistence::Scope persistent_scope(Scope scope) noexcept {

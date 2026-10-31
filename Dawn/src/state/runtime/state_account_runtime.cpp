@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "../../core/logging/log.h"
+#include "../../core/settings/settings.h"
 #include "../../middleware/datagen/family4/loadout/loadout_resolver.h"
 #include "../build_data/runtime.h"
 #include "runtime.h"
@@ -185,6 +186,161 @@ bool set_selected_character(std::uint64_t characterSoid, bool& changed) noexcept
     runtime::storage::g_state.account = candidate;
     ReleaseSRWLockExclusive(&runtime::storage::g_stateLock);
     changed = !alreadySelected;
+    return true;
+}
+
+/** Creates one character from the authored class template and commits it. */
+bool create_character(std::uint8_t characterClass,
+                      std::uint8_t gender,
+                      std::uint8_t race,
+                      std::uint64_t& characterSoid) noexcept {
+    characterSoid = 0;
+    if (characterClass > static_cast<std::uint8_t>(CharacterClass::warlock)
+        || gender > static_cast<std::uint8_t>(CharacterGender::female)
+        || race > static_cast<std::uint8_t>(CharacterRace::exo)) {
+        return false;
+    }
+
+    AcquireSRWLockExclusive(&runtime::storage::g_stateLock);
+    AccountState candidate = runtime::storage::g_state.account;
+    if (candidate.primarySoid == 0 || candidate.characterCount >= candidate.characters.size()) {
+        ReleaseSRWLockExclusive(&runtime::storage::g_stateLock);
+        return false;
+    }
+
+    // The authored template for this class carries the level, progression flags, equipment and
+    // inventory that make the opening cutscene run. A fresh character is a copy of that row, not
+    // a blank record with a different level.
+    const AccountState& authored = core::settings::get().initialAccount;
+    const CharacterState* authoredTemplate = nullptr;
+    for (std::size_t index = 0; index < authored.characterCount; ++index) {
+        if (static_cast<std::uint8_t>(authored.characters[index].characterClass)
+            == characterClass) {
+            authoredTemplate = &authored.characters[index];
+            break;
+        }
+    }
+    if (authoredTemplate == nullptr && authored.characterCount != 0) {
+        authoredTemplate = &authored.characters[0];
+    }
+    if (authoredTemplate == nullptr) {
+        ReleaseSRWLockExclusive(&runtime::storage::g_stateLock);
+        return false;
+    }
+
+    CharacterState created = *authoredTemplate;
+
+    // Characters are keyed by the account SOID. Pick the first free low-byte slot so a deleted
+    // middle character cannot make a later creation collide with a surviving one.
+    std::uint64_t soid = 0;
+    for (std::uint64_t offset = 1; offset < 4096; ++offset) {
+        const std::uint64_t candidateSoid = candidate.primarySoid + offset;
+        bool used = false;
+        for (std::size_t index = 0; index < candidate.characterCount; ++index) {
+            if (candidate.characters[index].soid == candidateSoid) {
+                used = true;
+                break;
+            }
+        }
+        if (!used) {
+            soid = candidateSoid;
+            break;
+        }
+    }
+    if (soid == 0) {
+        ReleaseSRWLockExclusive(&runtime::storage::g_stateLock);
+        return false;
+    }
+    created.soid = soid;
+    created.selected = candidate.characterCount == 0;
+    created.characterClass = static_cast<CharacterClass>(characterClass);
+    created.gender = static_cast<CharacterGender>(gender);
+    created.race = static_cast<CharacterRace>(race);
+
+    // account::valid rejects duplicate instance ids. Keep the template's definitions, levels and
+    // sockets, but allocate a fresh identity for each copied item.
+    std::uint64_t nextInstanceSoid = 0;
+    if (!runtime::detail::next_item_instance_soid(candidate, nextInstanceSoid)) {
+        ReleaseSRWLockExclusive(&runtime::storage::g_stateLock);
+        return false;
+    }
+    for (auto& slot : created.equipment.slots) {
+        if (!slot.has_value()) {
+            continue;
+        }
+        slot->instanceSoid = nextInstanceSoid++;
+        slot->mutationSerial = 0;
+    }
+    for (std::size_t index = 0; index < created.inventory.count
+                                 && index < created.inventory.values.size(); ++index) {
+        created.inventory.values[index].instanceSoid = nextInstanceSoid++;
+        created.inventory.values[index].mutationSerial = 0;
+    }
+
+    candidate.characters[candidate.characterCount] = created;
+    ++candidate.characterCount;
+    // Every authored character gets the shared opening flag/objective banks. Add the new
+    // character to the scoped unlock table before the cutscene checks it.
+    if (!unlocks::add_character(core::settings::get().initialUnlocks, soid)) {
+        ReleaseSRWLockExclusive(&runtime::storage::g_stateLock);
+        return false;
+    }
+    if (!account::valid(candidate)
+        || !persistence::commit_account(runtime::storage::g_state.account, candidate)) {
+        unlocks::remove_character(soid);
+        ReleaseSRWLockExclusive(&runtime::storage::g_stateLock);
+        return false;
+    }
+    runtime::storage::g_state.account = candidate;
+    ReleaseSRWLockExclusive(&runtime::storage::g_stateLock);
+    characterSoid = soid;
+    return true;
+}
+
+/** Removes one character and commits the resulting account. */
+bool delete_character(std::uint64_t characterSoid, std::uint64_t& selectedSoid) noexcept {
+    selectedSoid = 0;
+    if (characterSoid == 0) {
+        return false;
+    }
+
+    AcquireSRWLockExclusive(&runtime::storage::g_stateLock);
+    AccountState candidate = runtime::storage::g_state.account;
+    std::size_t removed = candidate.characterCount;
+    for (std::size_t index = 0; index < candidate.characterCount; ++index) {
+        if (candidate.characters[index].soid == characterSoid) {
+            removed = index;
+            break;
+        }
+    }
+    if (removed == candidate.characterCount) {
+        ReleaseSRWLockExclusive(&runtime::storage::g_stateLock);
+        return false;
+    }
+
+    const bool wasSelected = candidate.characters[removed].selected;
+    for (std::size_t index = removed; index + 1 < candidate.characterCount; ++index) {
+        candidate.characters[index] = candidate.characters[index + 1];
+    }
+    candidate.characters[candidate.characterCount - 1] = {};
+    --candidate.characterCount;
+    if (wasSelected && candidate.characterCount != 0) {
+        for (CharacterState& character : candidate.characters) {
+            character.selected = false;
+        }
+        candidate.characters[0].selected = true;
+        selectedSoid = candidate.characters[0].soid;
+    }
+
+    if (!account::valid(candidate)
+        || !persistence::commit_account(runtime::storage::g_state.account, candidate)) {
+        ReleaseSRWLockExclusive(&runtime::storage::g_stateLock);
+        selectedSoid = 0;
+        return false;
+    }
+    runtime::storage::g_state.account = candidate;
+    ReleaseSRWLockExclusive(&runtime::storage::g_stateLock);
+    unlocks::remove_character(characterSoid);
     return true;
 }
 
@@ -515,6 +671,77 @@ AccountState account_snapshot() noexcept {
 bool has_current_equipped_festival_mask(std::uint64_t characterId) noexcept {
     const AccountState snapshot = account_snapshot();
     return account::festival_mask::has_current_equipped_festival_mask(characterId, snapshot);
+}
+
+namespace {
+
+/** Optative, the legendary hand cannon Wildfire's transplanted perks are built onto. */
+constexpr std::uint32_t kWildfireBaseHash = 2'138'599'001U;
+
+/** True when this character already owns a Wildfire base weapon, equipped or not. */
+[[nodiscard]] bool owns_wildfire(const CharacterState& character) noexcept {
+    for (const auto& slot : character.equipment.slots) {
+        if (slot && slot->definitionHash == kWildfireBaseHash) {
+            return true;
+        }
+    }
+    for (std::size_t index = 0; index < character.inventory.count; ++index) {
+        if (character.inventory.values[index].definitionHash == kWildfireBaseHash) {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+/**
+ * Grants every Warlock character one unequipped Wildfire (Optative carrying the transplanted
+ * perks from `wildfire.h`) so it can be tested without Collections or a manual save edit.
+ * Idempotent: a character that already owns one, equipped or not, is left alone.
+ */
+bool ensure_wildfire_grant() noexcept {
+    AcquireSRWLockExclusive(&runtime::storage::g_stateLock);
+    AccountState candidate = runtime::storage::g_state.account;
+    if (!account::valid(candidate)) {
+        ReleaseSRWLockExclusive(&runtime::storage::g_stateLock);
+        return true;
+    }
+    bool changed = false;
+    for (std::size_t index = 0; index < candidate.characterCount; ++index) {
+        CharacterState& character = candidate.characters[index];
+        if (character.characterClass != CharacterClass::warlock || owns_wildfire(character)
+            || character.inventory.count >= character.inventory.values.size()) {
+            continue;
+        }
+        std::uint64_t freshSoid = 0;
+        if (!runtime::detail::next_item_instance_soid(candidate, freshSoid)) {
+            continue;
+        }
+        authored_inventory::Item item{};
+        item.instanceSoid = freshSoid;
+        item.definitionHash = kWildfireBaseHash;
+        item.level = 106;
+        item.quantity = 1;
+        item.mutationSerial = static_cast<std::int32_t>(character.nextInventorySerial);
+        item.sockets.policy = authored_inventory::SocketPolicy::nativeDefaults;
+        character.inventory.values[character.inventory.count] = item;
+        ++character.inventory.count;
+        ++character.nextInventorySerial;
+        changed = true;
+    }
+    if (!changed) {
+        ReleaseSRWLockExclusive(&runtime::storage::g_stateLock);
+        return true;
+    }
+    if (!account::valid(candidate)
+        || !persistence::commit_account(runtime::storage::g_state.account, candidate)) {
+        ReleaseSRWLockExclusive(&runtime::storage::g_stateLock);
+        return false;
+    }
+    runtime::storage::g_state.account = candidate;
+    ReleaseSRWLockExclusive(&runtime::storage::g_stateLock);
+    return true;
 }
 
 } // namespace dawn::state

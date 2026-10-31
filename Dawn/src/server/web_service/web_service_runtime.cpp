@@ -53,6 +53,8 @@ constexpr std::uint16_t kItemStateOpcode = 406;
 constexpr std::uint16_t kItemDismantleOpcode = 402;
 /** Web Service opcode used by Collections to create one item instance. */
 constexpr std::uint16_t kItemAcquisitionOpcode = 1820;
+/** Web Service opcode for the delete-character request. */
+constexpr std::uint16_t kDeleteCharacterOpcode = 502;
 /** The mutation variant's first alternative is the empty one, so index zero prepared nothing. */
 constexpr std::size_t kNoMutation = 0;
 /**
@@ -255,11 +257,55 @@ bool consume(std::span<const std::byte> request,
     }
 
     if (message.opcode == middleware::web_service::messages::opcode501::kOpcode) {
-        // Returns a SOID family three already publishes. The request body is not parsed.
+        middleware::web_service::messages::opcode501::Request creation{};
+        if (middleware::web_service::messages::opcode501::parse_request(message, creation)) {
+            std::uint64_t characterSoid = 0;
+            if (state::create_character(creation.characterClass,
+                                        creation.gender,
+                                        creation.race,
+                                        characterSoid)) {
+                // The first character of an account releases the held family-zero subscribe
+                // only when its pick is published. Later characters wait on the armed resync.
+                if (state::account::selected_character_soid(state::account_snapshot())
+                    == characterSoid) {
+                    outcome.hasSelectedCharacter = true;
+                    outcome.selectedCharacterSoid = characterSoid;
+                }
+                return middleware::web_service::messages::opcode501::encode_response(
+                    message, characterSoid, response, written);
+            }
+            core::log::write(core::log::Channel::server,
+                             core::log::Level::warn,
+                             "ev=ws501 stage=create result=fail");
+        }
+        // Not a create request, or creation refused: keep the historical SOID answer.
         const std::uint64_t characterSoid =
             state::account::selected_character_soid(state::account_snapshot());
         return middleware::web_service::messages::opcode501::encode_response(
                    message, characterSoid, response, written)
+               || encode_echo(message, response, written);
+    }
+
+    if (message.opcode == kDeleteCharacterOpcode) {
+        std::uint64_t characterSoid = 0;
+        std::uint64_t selectedSoid = 0;
+        middleware::web_service::StatusResponse status{};
+        middleware::encoding::bits::Reader reader(message.payload);
+        if (message.payload.size() < sizeof(std::uint64_t) || !reader.read(64, characterSoid)
+            || !state::delete_character(characterSoid, selectedSoid)) {
+            status.code = kRefusedStatus;
+        } else if (selectedSoid != 0) {
+            // Deleting the selected character moves the selection; publish the pick with the
+            // deletion so the client does not wait for a family-4 object that no longer exists.
+            outcome.hasSelectedCharacter = true;
+            outcome.selectedCharacterSoid = selectedSoid;
+        }
+        return middleware::web_service::encode_response(
+                   message,
+                   middleware::web_service::ResponseShape::statusPair,
+                   status,
+                   response,
+                   written)
                || encode_echo(message, response, written);
     }
 

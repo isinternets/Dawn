@@ -18,6 +18,13 @@ namespace dawn::state {
  */
 [[nodiscard]] bool ensure_profile_item_identities() noexcept;
 
+/**
+ * Grants every Warlock character one unequipped Wildfire (the transplanted-perk Optative from
+ * `wildfire.h`) so it can be tested without Collections or a manual save edit. Idempotent.
+ * @return True when every grant was applied or already satisfied, or there was nothing to check.
+ */
+[[nodiscard]] bool ensure_wildfire_grant() noexcept;
+
 /** Direction of one checked character equipment mutation. */
 enum class EquipmentMutationKind : std::uint8_t {
     none,
@@ -315,6 +322,31 @@ void shutdown() noexcept;
  * @return False when no authored character carries that key.
  */
 [[nodiscard]] bool set_selected_character(std::uint64_t characterSoid, bool& changed) noexcept;
+
+/**
+ * Creates one character from the authored class template and commits it.
+ * The template carries the level, progression flags and starter gear that make the opening
+ * cutscene run, so a created character starts exactly like a Dawn-authored one.
+ * @param characterClass Wire class value: 0 Titan, 1 Hunter, 2 Warlock.
+ * @param gender Wire gender value: 0 male, 1 female.
+ * @param race Wire race value: 0 human, 1 awoken, 2 exo.
+ * @param characterSoid Receives the new character's object id, or zero on failure.
+ * @return False when the roster is full, the authored template is missing, or the commit fails.
+ */
+[[nodiscard]] bool create_character(std::uint8_t characterClass,
+                                    std::uint8_t gender,
+                                    std::uint8_t race,
+                                    std::uint64_t& characterSoid) noexcept;
+
+/**
+ * Removes one character and its slot-keyed items, committing the resulting account.
+ * When the removed character was selected, the first surviving character becomes selected.
+ * @param characterSoid Character to remove.
+ * @param selectedSoid Receives the new selected character, or zero when none moved.
+ * @return False when no character carries the key or the commit fails.
+ */
+[[nodiscard]] bool delete_character(std::uint64_t characterSoid,
+                                    std::uint64_t& selectedSoid) noexcept;
 
 /**
  * Prepares an equip operation for one unequipped instance on the selected character.
