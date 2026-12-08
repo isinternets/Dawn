@@ -461,10 +461,15 @@ bool append_account_resync_appearance_notification(
     constexpr std::uint8_t kEmblemEquipmentSlot = 13;
     queuez::CharacterAppearanceRefresh refresh{};
     snapshot::Prepared prepared{};
+    // With no persisted pick, the first character is the banner anchor. Present it as selected
+    // in the appearance after-image; otherwise prepare_character_appearance_refresh rejects the
+    // frame at equip_appearance_selection and aborts the whole account resync.
+    state::CharacterState appearanceCharacter = account.characters[characterIndex];
+    appearanceCharacter.selected = true;
     if (!queuez::stage_character_appearance_refresh(before, selected, refresh)
         || !snapshot::prepare_character_appearance_refresh(scratch,
                                                           refresh,
-                                                          account.characters[characterIndex],
+                                                          appearanceCharacter,
                                                           characterIndex,
                                                           kEmblemEquipmentSlot,
                                                           true,
@@ -493,7 +498,12 @@ bool append_account_resync_roster_notification(Scratch& scratch,
         return true;
     }
     const state::AccountState account = state::account_snapshot();
-    const std::uint64_t selected = state::account::selected_character_soid(account);
+    std::uint64_t selected = state::account::selected_character_soid(account);
+    if (selected == 0) {
+        // A roster delete can leave the account with no pick. Anchor the roster refresh on the
+        // banner's first character instead of dropping the whole resync bundle.
+        selected = state::account::banner_character_soid(account);
+    }
     std::size_t characterIndex = account.characterCount;
     for (std::size_t index = 0; index < account.characterCount; ++index) {
         if (account.characters[index].soid == selected) {
@@ -503,10 +513,15 @@ bool append_account_resync_roster_notification(Scratch& scratch,
     }
     queuez::RosterAppearanceRefresh refresh{};
     snapshot::Prepared prepared{};
+    state::CharacterState appearanceCharacter{};
+    if (characterIndex < account.characterCount) {
+        appearanceCharacter = account.characters[characterIndex];
+        appearanceCharacter.selected = true;
+    }
     if (selected == 0 || characterIndex >= account.characterCount
         || !queuez::stage_roster_appearance_refresh(before, selected, true, refresh)
         || !snapshot::prepare_roster_appearance_refresh(
-            scratch, refresh, account.characters[characterIndex], characterIndex, prepared)
+            scratch, refresh, appearanceCharacter, characterIndex, prepared)
         || !append_roster_appearance_frame(
             scratch, refresh, prepared, "peer_resync_roster", key, nonce, response, written)) {
         return false;

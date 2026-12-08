@@ -62,6 +62,11 @@ bool add_character(const Table& seed, std::uint64_t characterSoid) noexcept {
         character.objectFlags = seed.characterObjectFlags;
         character.objectValues = seed.characterObjectValues;
         character.progressions = seed.characterProgressions;
+        std::sort(g_table.characters.begin(),
+                  g_table.characters.begin() + g_table.characterCount,
+                  [](const CharacterTable& left, const CharacterTable& right) {
+                      return left.characterSoid < right.characterSoid;
+                  });
     }
     ReleaseSRWLockExclusive(&g_lock);
     return available;
@@ -84,6 +89,11 @@ bool remove_character(std::uint64_t characterSoid) noexcept {
         }
         g_table.characters[g_table.characterCount - 1] = {};
         --g_table.characterCount;
+        std::sort(g_table.characters.begin(),
+                  g_table.characters.begin() + g_table.characterCount,
+                  [](const CharacterTable& left, const CharacterTable& right) {
+                      return left.characterSoid < right.characterSoid;
+                  });
     }
     ReleaseSRWLockExclusive(&g_lock);
     return removed;

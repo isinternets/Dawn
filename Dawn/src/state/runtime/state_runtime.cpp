@@ -228,6 +228,22 @@ bool initialize(void* module,
         return false;
     }
     runtimeAccount = persistedAccount;
+    // The client addresses character slots by SOID. A save written before the create/delete
+    // ordering fix (or a seed whose row order differs) leaves the roster out of SOID order, and
+    // every Family-4 select/character encode then fails except by luck. Normalize both the
+    // account and its unlock banks before anything derives roster or spawn state.
+    std::sort(runtimeAccount.characters.begin(),
+              runtimeAccount.characters.begin() + runtimeAccount.characterCount,
+              [](const CharacterState& left, const CharacterState& right) {
+                  return left.soid < right.soid;
+              });
+    if (persistedUnlocks.characterCount <= persistedUnlocks.characters.size()) {
+        std::sort(persistedUnlocks.characters.begin(),
+                  persistedUnlocks.characters.begin() + persistedUnlocks.characterCount,
+                  [](const unlocks::CharacterTable& left, const unlocks::CharacterTable& right) {
+                      return left.characterSoid < right.characterSoid;
+                  });
+    }
     if (!build_data::initialize(module, runtime::equipment::configured_hash(runtimeAccount))) {
         persistence::shutdown();
         return false;
