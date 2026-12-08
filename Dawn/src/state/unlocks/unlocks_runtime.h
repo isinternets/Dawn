@@ -46,6 +46,23 @@ void publish(const ScopedTable& table) noexcept;
 [[nodiscard]] bool rebind_account(const AccountState& before,
                                   const AccountState& after) noexcept;
 
+/**
+ * Appends one character bank seeded from the authored policy.
+ * Used when a character is created after boot, so the opening flags and objectives that every
+ * authored character receives are present before the client selects the new character.
+ * @param seed Authored shared character banks.
+ * @param characterSoid New character owner.
+ * @return False on a duplicate or when the scoped table is full.
+ */
+[[nodiscard]] bool add_character(const Table& seed, std::uint64_t characterSoid) noexcept;
+
+/**
+ * Removes one character bank after its account row is deleted.
+ * @param characterSoid Removed owner.
+ * @return False when no bank carries the key.
+ */
+[[nodiscard]] bool remove_character(std::uint64_t characterSoid) noexcept;
+
 /** Restores the empty unlock policy. */
 void clear() noexcept;
 

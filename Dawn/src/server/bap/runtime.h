@@ -32,6 +32,13 @@ struct HudRegionSnapshot final {
 std::size_t publish_external_account_mutation() noexcept;
 
 /**
+ * Queues one roster/account resync for the next BAP request, including the requesting client.
+ * The web-service create/delete response only names one SOID, so the client still needs the
+ * changed account graph to refresh its character slots.
+ */
+void request_account_roster_resync() noexcept;
+
+/**
  * Serializes borrower invalidation and exact retirement of one group-owned record.
  * Group code calls this only after transferring the exact owner out of its table and dropping
  * its lock, or from the fenced source-cascade coordinator before that transfer is committed.

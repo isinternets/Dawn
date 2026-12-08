@@ -26,6 +26,8 @@ Scratch g_scratch{};
 state::activity::ConnectionGeneration g_connectionClock{};
 bool g_connectionGenerationExhausted{};
 std::uint64_t g_accountGeneration{};
+/** Set by a web-service roster change so the route can arm the requesting client as well. */
+std::atomic_bool g_rosterResyncRequested{false};
 /** Explicit last accepted creator-owned authoritative region event for the HUD. */
 HudRegionAnchor g_hudRegionAnchor{};
 /** Exact roots whose fenced source cascade is waiting for a pinned group row. */
@@ -97,8 +99,13 @@ void retire_session_activity_locked(Session& session) noexcept {
     }
 }
 
-/** Arms every other active peer after one shared-account transaction is published. */
-void publish_account_mutation(Session& origin) noexcept {
+/**
+ * Arms active peers after one shared-account transaction is published.
+ * @param origin Requesting session.
+ * @param includeOrigin Also arm the requester. Roster create/delete needs this because the
+ *        origin's web response carries only the new SOID, not the changed account graph.
+ */
+void publish_account_mutation(Session& origin, bool includeOrigin = false) noexcept {
     origin.accountMutationPublished = false;
     g_accountGeneration = g_accountGeneration == (std::numeric_limits<std::uint64_t>::max)()
                               ? 1
@@ -108,7 +115,10 @@ void publish_account_mutation(Session& origin) noexcept {
     origin.accountResyncArmed = false;
     std::size_t armed = 0;
     for (auto& peer : g_sessions) {
-        if (&peer == &origin || peer.id == 0 || !peer.authenticated || !peer.queuez.family4Active) {
+        if (peer.id == 0 || !peer.authenticated || !peer.queuez.family4Active) {
+            continue;
+        }
+        if (&peer == &origin && !includeOrigin) {
             continue;
         }
         peer.accountResyncGeneration = g_accountGeneration;
@@ -291,6 +301,11 @@ void report_matchmaking_retirement_failure(const Session& session,
     }
     if (session->accountMutationPublished) {
         publish_account_mutation(*session);
+    }
+    // A roster create/delete changed the account graph but not a queuez mutation, so the
+    // requesting client has to be armed too or its character-select plus slot never refreshes.
+    if (g_rosterResyncRequested.exchange(false, std::memory_order_relaxed)) {
+        publish_account_mutation(*session, true);
     }
     return true;
 }
@@ -657,6 +672,11 @@ std::size_t publish_external_account_mutation() noexcept {
     }
     ReleaseSRWLockExclusive(&g_lock);
     return armed;
+}
+
+/** Queues one full account/roster resync for the next BAP request, including its origin client. */
+void request_account_roster_resync() noexcept {
+    g_rosterResyncRequested.store(true, std::memory_order_relaxed);
 }
 
 /** Nonblocking retry after a group lineage pin drops. */
